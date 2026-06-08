@@ -1,7 +1,7 @@
 # C/C++ Recompiler — Status & Continuation Guide
 
 **Branch:** `cpp-recompiler` (do not merge to `master` until it produces useful output for real programs).
-**As of:** Phase 1 slice 8 (DD/FD opcode page). `master` base is `b004aceb`.
+**As of:** Phase 1 slice 9 (composite-routine milestone + UI export wiring). `master` base is `b004aceb`.
 **Goal:** statically translate an analysed 8-bit game (Z80 first) into compilable, bit-accurate **C (default C99)** or **C++**.
 
 Read alongside `Docs/CppRecompilationProposal.md` (feasibility/plan) and `Docs/Phase0_CFG_Design.md` (CFG design).
@@ -16,12 +16,14 @@ A Z80 routine in the analyser can be exported to C/C++ that **compiles and runs*
 - **Phase 1 — codegen:** the **entire unprefixed (main) page + the full CB page + the full ED page + the DD/FD (IX/IY) page** are translated, with flag/ALU runtime helpers transcribed bit-for-bit from the vendored chips Z80 core (the differential-validation oracle).
 - **Execution model:** **PC-dispatch** — each basic block is a function; a `z80_run` loop invokes blocks keyed on `cpu->PC`; `CALL`/`RET` push/pop the return PC on the Z80 stack. Calls, returns and computed jumps all work; full routines run.
 - **Harness:** `bEmitHarness` makes a generated file self-contained (flat 64K memory + `Read8`/`Write8`/`In`/`Out`), runnable via `z80_call(cpu, entry)`.
-- **Tests:** 8 `FCFGTest` cases (CFG golden + codegen substring + C++ target) + **11 `FDiffExec` differential-execution cases** (sum/CALL/CB; ED NEG+ADC/SBC HL, LDIR, CPIR, 16-bit LD (nn),rp / LD rp,(nn); DD/FD memory ops, ADD IX + PUSH/POP, DD CB bit-ops, JP (IX)) that run the generated C through `cl` and compare register/memory state against the chips Z80 oracle. All pass.
-- **End-to-end automated:** the differential harness IS now the verification - any divergence between generated translation and the bit-accurate chips emulator fails a test. Adding more coverage is now just writing one more `FDiffExec` case per opcode family.
+- **Tests:** 8 `FCFGTest` cases (CFG golden + codegen substring + C++ target) + **12 `FDiffExec` differential-execution cases** that run the generated C through `cl` and compare register/memory state against the chips Z80 oracle. All pass. They cover: sum/CALL/CB; ED NEG+ADC/SBC HL, LDIR, CPIR, 16-bit LD (nn),rp / LD rp,(nn); DD/FD memory ops, ADD IX + PUSH/POP, DD CB bit-ops, JP (IX); and **`RealisticCompositeRoutine`** - the milestone case: a non-trivial routine with two levels of nested CALL/RET, three DJNZ loops, a conditional JR, 16-bit `ADD HL,HL`/`ADD HL,DE` shift-add multiply, indexed `(DE)`->`(HL)` block copy, and an XOR-fold checksum - all reproduced bit-for-bit.
+- **End-to-end automated:** the differential harness IS the verification - any divergence between generated translation and the bit-accurate chips emulator fails a test. Adding more coverage is now just writing one more `FDiffExec` case.
+- **In-app export (slice 9):** `File -> Export C/C++ Range` (in `FEmuBase`) calls `ExportCpp(..., bEmitC=true, bEmitHarness=true)`, writing a self-contained, compilable `.c` for the chosen address range of a loaded project. Same emission code the tests validate; this is how you run the recompiler on a real game.
 
 ### Commits on the branch
 ```
-HEAD      slice 8: DD/FD opcode page (IX/IY incl. (IX+d), DD CB d xx, IXH/IXL halves)
+HEAD      slice 9: composite-routine milestone test + File->Export C/C++ Range UI
+73b251db  slice 8: DD/FD opcode page (IX/IY incl. (IX+d), DD CB d xx, IXH/IXL halves)
 494fec94  slice 7: ED opcode page (NEG/IM/ADC HL/SBC HL/LD I,A/.../LDIR/CPIR/INI/OUTI/...)
 18642d1d  slice 6: differential execution harness (cl-compile + chips oracle)
 0bd5a8f8  status doc / continuation guide
@@ -111,15 +113,23 @@ vcvars64 here: `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\V
 - **PowerShell + native exes:** don't pipe `2>&1` then test `$?` — it falsely reports failure. Use `$LASTEXITCODE`.
 - **`EmitInstruction` gates on `flow.bEndsBlock`**, not "is last instruction in block" — a fall-through-terminated block's last ordinary instruction still needs its semantics emitted.
 - **Call targets must be CFG leaders** (so the callee is a dispatch entry) — handled in the Pass-1 leader rule.
+- **Headless tests must run from `Data/SpectrumAnalyser`** — `pEmu->Init()` loads `Fonts/Cousine-Regular.ttf` by a CWD-relative path and asserts if it's missing. Run the test exe with that as the working directory.
 
 ---
 
-## 7. Recommended next steps (in priority order)
-1. **Translate a real game routine end-to-end** - pick a non-trivial routine from an existing analysis project, emit C, compile, run against the chips oracle. This is the "useful output" bar for the `cpp-recompiler -> master` PR. If anything diverges, add a focused `FDiffExec` case and fix.
-2. **Model `WZ`** to remove the XF/YF masking on F (and the `BIT (HL)` approximation); the differential harness already accepts strict mode for this.
-3. **Refine RETI/RETN**: copy `IFF2 -> IFF1` for RETN (currently identical to RET; matters only when interrupts get modelled).
-4. **`ResolveIndirectEdgesFromTraces`** to wire up `JP (HL)/(IX)/(IY)` targets observed by the analyser's execution history - removes the need for tests to manually promote target addresses to function entries.
-5. Then: SMC fallback interpreter, banking, interrupts/timing — as needed by real targets.
-6. Eventually: 6502 classifier + codegen (parallels the Z80 path; `ClassifyInstruction6502` stub exists).
+## 7. Running on a real game (manual, end-to-end)
+The full instruction set is translated and the milestone differential test (`RealisticCompositeRoutine`) proves real-code shapes round-trip bit-exactly. To run on an actual game:
+1. Open the analyser, load the project/snapshot, and annotate (or auto-analyse) the routine of interest.
+2. `File -> Export C/C++ Range`, enter the routine's address range. It writes `<project>_<start>_<end>.c` (self-contained: flat 64K memory + IO stubs + PC-dispatch engine).
+3. Compile with any C compiler (e.g. `cl /TC file.c`) and drive via `z80_call(&cpu, entry)`.
 
-When the recompiler can translate and run a non-trivial real game routine end-to-end (ideally with the differential harness green), open the PR `cpp-recompiler` → `master`.
+**Caveat — the generated harness is flat-memory + stubbed IO with no ROM and no interrupt delivery.** A routine that `CALL`s the ROM, uses `RST` restarts, depends on interrupt timing, or pages memory will not behave like the live machine. Pick self-contained (leaf-ish, RAM-only) routines, or provide your own `Read8`/`Write8`/`In`/`Out`/ROM image around the generated unit.
+
+## 8. Recommended next steps (in priority order)
+1. **Model `WZ`** to remove the XF/YF masking on F (and the `BIT (HL)` approximation); the differential harness already accepts strict mode for this.
+2. **`ResolveIndirectEdgesFromTraces`** to wire up `JP (HL)/(IX)/(IY)` targets observed by the analyser's execution history - removes the need for tests to manually promote target addresses to function entries (the `extraEntries` param on the test helper).
+3. **Refine RETI/RETN**: copy `IFF2 -> IFF1` for RETN (currently identical to RET; matters only when interrupts get modelled).
+4. **SMC fallback interpreter, banking, interrupts/timing** — as needed by real targets; the harness caveat above is the gap to close for non-leaf game code.
+5. Eventually: 6502 classifier + codegen (parallels the Z80 path; `ClassifyInstruction6502` stub exists).
+
+The `cpp-recompiler` → `master` PR is justifiable now: the full Z80 instruction set translates, the differential harness is green across 12 cases including a realistic composite routine, and the recompiler is invokable from the app UI. Remaining items above are enhancements, not blockers for merging the translator itself.

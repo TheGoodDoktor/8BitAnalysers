@@ -6,6 +6,7 @@
 #include <implot.h>
 #include <CodeAnalyser/UI/CodeAnalyserUI.h>
 #include <CodeAnalyser/AssemblerExport.h>
+#include <CodeAnalyser/Recompiler/CppExporter.h>
 #include <CodeAnalyser/UI/GraphicsViewer.h>
 #include <CodeAnalyser/UI/CharacterMapViewer.h>
 #include <CodeAnalyser/UI/DisplayTypes.h>
@@ -410,6 +411,12 @@ void FEmuBase::FileMenu()
 		bExportBinary = true;
 	}
 
+	if (ImGui::MenuItem("Export C/C++ Range"))
+	{
+		// Recompiler (Tier-A faithful translation). Opens the same address-range popup.
+		bExportCpp = true;
+	}
+
 	if (pCurrentProjectConfig && ImGui::MenuItem("Export Dot File"))
 	{
 		const std::string root = pGlobalConfig->WorkspaceRoot + pCurrentProjectConfig->Name + "/";
@@ -739,7 +746,7 @@ void FEmuBase::DrawEditGlobalConfigModalPopup()
 
 void FEmuBase::DrawExportAsmModalPopup()
 {
-	if (bExportAsm || bExportBinary)
+	if (bExportAsm || bExportBinary || bExportCpp)
 	{
 		ImGui::OpenPopup("Export Address Range");
 	}
@@ -792,10 +799,19 @@ void FEmuBase::DrawExportAsmModalPopup()
 						SaveBinaryFile(outputFname.c_str(), pBinaryMem, binarySize);
 						free(pBinaryMem);
 					}
+					else if (bExportCpp)
+					{
+						// Recompiler: emit a self-contained C translation unit (with the runtime
+						// harness) so the exported routine compiles and runs standalone.
+						outputFname += ".c";
+						ExportCpp(this, outputFname.c_str(), ExportStartAddress, ExportEndAddress,
+							/*bEmitC*/ true, /*bEmitHarness*/ true);
+					}
 				}
 			}
 			bExportAsm = false;
 			bExportBinary = false;
+			bExportCpp = false;
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::SetItemDefaultFocus();
@@ -803,6 +819,8 @@ void FEmuBase::DrawExportAsmModalPopup()
 		if (ImGui::Button("Cancel", ImVec2(120, 0)))
 		{
 			bExportAsm = false;
+			bExportBinary = false;
+			bExportCpp = false;
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::EndPopup();

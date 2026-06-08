@@ -160,6 +160,7 @@ protected:
 	bool		bReplaceGamePopup = false;
 	bool		bExportAsm = false;
 	bool		bExportBinary = false;
+	bool		bExportCpp = false;		// recompiler: export address range to C/C++
 	bool 		bEditGlobalConfig = false;
 
 	FEmulatorFile EmulatorFileToLoad;	// for 'are you sure?' popup

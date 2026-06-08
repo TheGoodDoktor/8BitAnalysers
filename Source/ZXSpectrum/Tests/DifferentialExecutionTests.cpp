@@ -460,3 +460,77 @@ TEST_F(FDiffExec, EdLdNnRpAndRpNn)
 	init.SP = 0xFF00;
 	RunAndCompare(image, kStart, kEnd, init, kStart, 0xC300, 0xC710);
 }
+
+// ---------------------------------------------------------------------------------------
+// End-to-end: a non-trivial, realistic routine.
+//
+// This is the milestone case - it exercises the shapes that real game code is built from,
+// all in one translation unit, validated bit-for-bit against the chips Z80:
+//   * two levels of nested CALL/RET (main -> multiply, main -> checksum)
+//   * three DJNZ-counted loops (block copy, shift-add multiply, XOR-fold checksum)
+//   * a conditional JR inside the multiply inner loop
+//   * 16-bit arithmetic: ADD HL,HL (shift) and ADD HL,DE (accumulate)
+//   * indexed memory streaming: LD A,(DE) / LD (HL),A with INC DE / INC HL
+//   * 16-bit and 8-bit stores to absolute addresses (LD (nn),HL / LD (nn),A)
+//
+// Layout (loaded at 0x8000):
+//   main 0x8000: copy 8 bytes 0x9100->0x9000; C=7,E=6,D=0; CALL mul; store HL at 0x9020;
+//                CALL checksum; store A at 0x9022; RET
+//   mul  0x8021: HL = C * E via 8-iteration shift-add (ADD HL,HL; RLC C; JR NC; ADD HL,DE)
+//   csum 0x802F: A = XOR-fold of the 8 bytes at 0x9000
+//
+// The multiply isn't required to be arithmetically "right" - the chips emulator defines
+// correctness, and the harness asserts the generated C reproduces it exactly.
+TEST_F(FDiffExec, RealisticCompositeRoutine)
+{
+	const uint16_t kStart = 0x8000;
+	const std::vector<uint8_t> code = {
+		// --- main (0x8000) ---
+		0x21, 0x00, 0x90,	// 8000 LD HL,0x9000   (dest)
+		0x11, 0x00, 0x91,	// 8003 LD DE,0x9100   (source)
+		0x06, 0x08,			// 8006 LD B,8
+		0x1A,				// 8008 LD A,(DE)      <- copy loop
+		0x77,				// 8009 LD (HL),A
+		0x13,				// 800A INC DE
+		0x23,				// 800B INC HL
+		0x10, 0xFA,			// 800C DJNZ 0x8008
+		0x0E, 0x07,			// 800E LD C,7
+		0x1E, 0x06,			// 8010 LD E,6
+		0x16, 0x00,			// 8012 LD D,0
+		0xCD, 0x21, 0x80,	// 8014 CALL 0x8021   (multiply)
+		0x22, 0x20, 0x90,	// 8017 LD (0x9020),HL
+		0xCD, 0x2F, 0x80,	// 801A CALL 0x802F   (checksum)
+		0x32, 0x22, 0x90,	// 801D LD (0x9022),A
+		0xC9,				// 8020 RET
+
+		// --- multiply C*E -> HL (0x8021) ---
+		0x21, 0x00, 0x00,	// 8021 LD HL,0
+		0x06, 0x08,			// 8024 LD B,8
+		0x29,				// 8026 ADD HL,HL      <- mul loop
+		0xCB, 0x01,			// 8027 RLC C
+		0x30, 0x01,			// 8029 JR NC,0x802C
+		0x19,				// 802B ADD HL,DE
+		0x10, 0xF8,			// 802C DJNZ 0x8026
+		0xC9,				// 802E RET
+
+		// --- checksum: XOR-fold 8 bytes at 0x9000 (0x802F) ---
+		0x21, 0x00, 0x90,	// 802F LD HL,0x9000
+		0x06, 0x08,			// 8032 LD B,8
+		0xAF,				// 8034 XOR A
+		0xAE,				// 8035 XOR (HL)       <- csum loop
+		0x23,				// 8036 INC HL
+		0x10, 0xFC,			// 8037 DJNZ 0x8035
+		0xC9,				// 8039 RET
+	};
+	const uint16_t kEnd = (uint16_t)(kStart + code.size() - 1);	// 0x8039
+
+	// Seed the source buffer with a recognisable pattern.
+	const std::vector<uint8_t> srcBytes = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 };
+	auto image = MakeImage(kStart, code, { { 0x9100, srcBytes } });
+
+	FZ80State init;
+	init.SP = 0xFF00;
+	// Subroutine entries (0x8021, 0x802F) are CALL targets, so the CFG makes them leaders
+	// automatically - no extraEntries needed. Diff window covers code + all touched data.
+	RunAndCompare(image, kStart, kEnd, init, kStart, 0x8000, 0x9130);
+}
