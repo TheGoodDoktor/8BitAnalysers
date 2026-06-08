@@ -435,3 +435,45 @@ TEST_F(FCFGTest, UsesAnalyserLabelNamesForFunctions)
 	EXPECT_FALSE(contains("L_9500"));
 	EXPECT_FALSE(contains("function_9504"));
 }
+
+// Provenance comments must show real disassembly even when FCodeInfo::Text isn't cached.
+// Text is generated lazily (by the UI/search passes) and is NOT serialised, so a freshly
+// loaded project has empty Text - which previously made every emitted line read
+// "<no disassembly>". The exporter now generates + expands it on demand.
+TEST_F(FCFGTest, EmitsDisassemblyCommentsWhenTextNotCached)
+{
+	const uint8_t code[] = {
+		0x3E, 0x2A,			// 9600: LD A,0x2A
+		0x06, 0x08,			// 9602: LD B,8
+		0x80,				// 9604: ADD A,B
+		0xC9,				// 9605: RET
+	};
+	WriteAndAnalyse(0x9600, code, sizeof(code));
+
+	// Simulate a freshly-loaded project: drop the lazily-generated disassembly text so the
+	// exporter has to regenerate it (this is the state the bug manifested in).
+	FCodeAnalysisState& state = pEmu->GetCodeAnalysis();
+	for (uint16_t a = 0x9600; a <= 0x9605; a++)
+	{
+		FCodeInfo* pCodeInfo = state.GetCodeInfoForAddress(state.AddressRefFromPhysicalAddress(a));
+		if (pCodeInfo != nullptr)
+			pCodeInfo->Text.clear();
+	}
+
+	FCppExporter exporter;
+	std::string out;
+	ASSERT_TRUE(exporter.Init(&out, pEmu));
+	exporter.SetTargetLanguageC(true);
+	exporter.SetOutputToHeader();
+	exporter.AddHeader();
+	ASSERT_TRUE(exporter.ExportProgram(0x9600, 0x9605));
+	exporter.Finish();
+
+	auto contains = [&](const char* s) { return out.find(s) != std::string::npos; };
+
+	EXPECT_FALSE(contains("<no disassembly>"));		// the bug: every line said this
+	EXPECT_FALSE(contains("#REG:"));				// markup must be expanded, not raw
+	EXPECT_TRUE(contains("// 9600: LD"));			// real mnemonics in the provenance comments
+	EXPECT_TRUE(contains("// 9604: ADD"));
+	EXPECT_TRUE(contains("// 9605: RET"));
+}

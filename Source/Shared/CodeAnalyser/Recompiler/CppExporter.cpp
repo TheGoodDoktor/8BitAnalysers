@@ -2,6 +2,7 @@
 
 #include "CodeAnalyser/CodeAnalyser.h"
 #include "CodeAnalyser/FunctionAnalyser.h"
+#include "CodeAnalyser/UI/CodeAnalyserUI.h"	// Markup::SetCodeInfo / ExpandString
 #include "Misc/EmuBase.h"
 
 #include <set>
@@ -115,9 +116,23 @@ std::string FCppExporter::DisassemblyText(FAddressRef addr)
 {
 	FCodeAnalysisState& state = pEmulator->GetCodeAnalysis();
 	const FCodeInfo* pCodeInfo = state.GetCodeInfoForAddress(addr);
-	if (pCodeInfo != nullptr && pCodeInfo->Text.empty() == false)
-		return pCodeInfo->Text;	// stored disassembly; good enough for a provenance comment
-	return "<no disassembly>";
+	if (pCodeInfo == nullptr)
+		return "<no disassembly>";
+
+	// FCodeInfo::Text is generated lazily (by the UI / search passes), so on a freshly loaded
+	// project it is usually still empty even though the instruction is fully analysed.
+	// Generate it on demand here - this is exactly what the assembler exporter and the search
+	// pass do (WriteCodeInfoForAddress fills Text with the analyser's markup form).
+	if (pCodeInfo->Text.empty())
+		WriteCodeInfoForAddress(state, addr.Address);
+
+	if (pCodeInfo->Text.empty())
+		return "<no disassembly>";
+
+	// Text holds analyser markup (e.g. "LD #REG:A#,#IM:81h#"); expand it to the same readable
+	// mnemonic the disassembly view shows (labels/symbols substituted in).
+	Markup::SetCodeInfo(pCodeInfo);
+	return Markup::ExpandString(state, pCodeInfo->Text.c_str());
 }
 
 // -------------------------------------------------------------------------------------
