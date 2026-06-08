@@ -51,7 +51,7 @@ a8ec8f71  validate Phase 0 CFG with golden tests + headless-test fix
 
 ### How the generated output is structured (per program)
 1. Header: includes + `Z80CpuState` struct + hook **declarations** (`Read8`/`Write8`/`In`/`Out`) + inline helpers (`z80_add8…`, rotates, `z80_push16`/`z80_pop16`, flag primitives) + an entry-point list comment.
-2. One `static void L_XXXX(Z80CpuState* cpu)` per basic block; control transfers set `cpu->PC` and `return`.
+2. One `static void <name>(Z80CpuState* cpu)` per basic block, where `<name>` is the analyser's label for the block-start address (a user-supplied routine name, or the auto-generated `function_XXXX`/`label_XXXX`), sanitised to a valid C identifier and made unique; unlabelled blocks fall back to `L_XXXX`. `BuildBlockNames` assigns these and both the function definitions and the dispatcher use them. Control transfers set `cpu->PC` and `return`.
 3. The engine: `Z80BlockFn` typedef, `z80_lookup(pc)` switch, `z80_run(cpu)` loop, `z80_call(cpu, entry)`.
 4. (Optional, `bEmitHarness`) flat `g_Z80Mem` + hook definitions.
 

@@ -4,7 +4,9 @@
 #include "CodeAnalyser/FunctionAnalyser.h"
 #include "Misc/EmuBase.h"
 
+#include <set>
 #include <stdio.h>
+#include <string>
 
 // =====================================================================================
 // Tier-A C++ recompiler backend (SKELETON). See CppExporter.h header comment.
@@ -18,11 +20,83 @@
 // Naming helpers
 // -------------------------------------------------------------------------------------
 
-std::string FCppExporter::BlockLabel(FAddressRef addr) const
+// Default address-based name, used when an address has no analyser label and as the seed
+// for the dispatcher's unmapped case.
+static std::string DefaultBlockLabel(FAddressRef addr)
 {
 	char buf[32];
 	snprintf(buf, sizeof(buf), "L_%04X", addr.Address);
 	return buf;
+}
+
+// Turn an arbitrary label string into a valid C identifier: keep [A-Za-z0-9_], map anything
+// else to '_', and prefix '_' if it would otherwise start with a digit. Empty input yields "".
+static std::string SanitizeIdentifier(const char* pName)
+{
+	std::string out;
+	for (const char* p = pName; *p != '\0'; ++p)
+	{
+		const char c = *p;
+		const bool bOk = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+		out += bOk ? c : '_';
+	}
+	if (out.empty() == false && out[0] >= '0' && out[0] <= '9')
+		out = "_" + out;
+	return out;
+}
+
+std::string FCppExporter::BlockLabel(FAddressRef addr) const
+{
+	const auto it = BlockNames.find(addr);
+	if (it != BlockNames.end())
+		return it->second;
+	return DefaultBlockLabel(addr);	// not a known block start (shouldn't normally happen)
+}
+
+// Give every CFG block-start a unique, valid-C-identifier function name. Prefer the
+// analyser's label for the address (a user-supplied routine name, or the auto-generated
+// "function_XXXX"/"label_XXXX"); fall back to "L_XXXX". Collisions - between two blocks that
+// share a label, or with a runtime identifier we emit - are resolved by appending "_XXXX".
+void FCppExporter::BuildBlockNames(void)
+{
+	FCodeAnalysisState& state = pEmulator->GetCodeAnalysis();
+	BlockNames.clear();
+
+	// Seed with identifiers the generated translation unit already defines, so a label that
+	// happens to match one of them gets uniquified rather than clashing.
+	std::set<std::string> used = {
+		"Z80CpuState", "Z80BlockFn", "Read8", "Write8", "In", "Out",
+		"z80_lookup", "z80_run", "z80_call", "main",
+		// a few C keywords that are plausible (sanitised) label names
+		"int", "char", "void", "return", "if", "else", "for", "while", "do", "switch", "case",
+	};
+
+	for (const auto& blockPair : CFG.Blocks)
+	{
+		const FAddressRef addr = blockPair.first;
+
+		std::string base;
+		const FLabelInfo* pLabel = state.GetLabelForAddress(addr);
+		if (pLabel != nullptr && pLabel->GetName()[0] != '\0')
+			base = SanitizeIdentifier(pLabel->GetName());
+		if (base.empty())
+			base = DefaultBlockLabel(addr);	// no usable label - keep the address form
+
+		std::string name = base;
+		if (used.count(name) != 0)
+		{
+			// Disambiguate with the (unique) address; if that somehow still clashes, count up.
+			char suffix[8];
+			snprintf(suffix, sizeof(suffix), "_%04X", addr.Address);
+			name = base + suffix;
+			int n = 2;
+			while (used.count(name) != 0)
+				name = base + suffix + "_" + std::to_string(n++);
+		}
+
+		used.insert(name);
+		BlockNames[addr] = name;
+	}
 }
 
 std::string FCppExporter::FunctionName(FAddressRef addr) const
@@ -88,7 +162,7 @@ void FCppExporter::EmitEntryPointDeclarations(void)
 {
 	Output("// ---- Entry points (run via z80_call(cpu, addr)) ------------------------\n");
 	for (const FAddressRef& entry : CFG.EntryPoints)
-		Output("//   0x%04X  %s\n", entry.Address, FunctionName(entry).c_str());
+		Output("//   0x%04X  %s\n", entry.Address, BlockLabel(entry).c_str());	// emitted fn name
 	Output("\n");
 }
 
@@ -1153,6 +1227,10 @@ bool FCppExporter::ExportProgram(uint16_t startAddr, uint16_t endAddr)
 
 	if (BuildCFGForAddressRange(state, start, end, CFG) == false)
 		return false;
+
+	// Assign each block its emitted function name (from the analyser's labels) before any
+	// emission, so the entry list, the function definitions and the dispatcher all agree.
+	BuildBlockNames();
 
 	// Entry-point list (informational) in the header now that the CFG exists.
 	SetOutputToHeader();

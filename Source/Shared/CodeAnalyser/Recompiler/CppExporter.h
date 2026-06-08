@@ -20,6 +20,7 @@
 // which is the bulk of the work and the subject of the next milestone. See
 // Docs/CppRecompilationProposal.md (section 4.2) and Docs/Phase0_CFG_Design.md.
 
+#include <map>
 #include <string>
 
 #include "CodeAnalyser/AssemblerExport.h"
@@ -66,9 +67,19 @@ private:
 	// (JR/JP/CALL/RET cc, and DJNZ which also decrements B). Empty if unconditional.
 	std::string	ConditionExpr(FAddressRef addr);
 
-	std::string	BlockLabel(FAddressRef addr) const;	// e.g. "L_AE5C"
+	// The C function name for the block starting at addr. Uses the analyser's label for that
+	// address when one exists (so a routine named "UpdateSentryGun" becomes a function of that
+	// name, and auto-generated targets become "function_AE5C"/"label_AE5C"), falling back to
+	// "L_AE5C" for unlabelled block starts. Names are sanitised to valid C identifiers and made
+	// unique - see BuildBlockNames. Consulted by both the function definition and the dispatcher
+	// so they always agree.
+	std::string	BlockLabel(FAddressRef addr) const;
 	std::string	FunctionName(FAddressRef addr) const;	// label name or "func_AE5C"
 	std::string	DisassemblyText(FAddressRef addr);		// best-effort mnemonic for comments
+
+	// Assign every CFG block-start a unique, valid-C-identifier function name (from the
+	// analyser label where present). Must run after the CFG is built and before emission.
+	void	BuildBlockNames(void);
 
 	// In the PC-dispatch model every block is a function reached through a single
 	// function-pointer type, so block bodies take Z80CpuState* in both targets (pointer
@@ -79,6 +90,9 @@ private:
 
 	FRecompilerConfig	RecompilerConfig;
 	FControlFlowGraph	CFG;
+
+	// Block-start address -> emitted C function name (populated by BuildBlockNames).
+	std::map<FAddressRef, std::string>	BlockNames;
 };
 
 // Entry point mirroring ExportAssembler(): builds, emits, and finishes a file.

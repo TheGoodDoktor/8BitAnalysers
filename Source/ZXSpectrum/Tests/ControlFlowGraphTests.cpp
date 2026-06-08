@@ -225,7 +225,9 @@ TEST_F(FCFGTest, EmitsCForDjnzLoop)
 
 	EXPECT_TRUE(contains("static inline void z80_add8"));		// flag/ALU runtime emitted
 	EXPECT_TRUE(contains("Z80_CF=1<<0"));						// flag constants
-	EXPECT_TRUE(contains("static void L_8000(Z80CpuState* cpu)"));	// per-block function
+	// 0x8000 is the JP target of "JP 8000", so the analyser auto-labels it "label_8000"
+	// and the emitted block function takes that name (not the address-based "L_8000").
+	EXPECT_TRUE(contains("static void label_8000(Z80CpuState* cpu)"));	// per-block function
 	EXPECT_TRUE(contains("void z80_run(Z80CpuState* cpu)"));		// PC-dispatch engine
 	EXPECT_TRUE(contains("cpu->B = 0x05;"));					// LD B,5 (immediate baked in)
 	EXPECT_TRUE(contains("z80_dec8(cpu, cpu->A)"));				// DEC A via flag-correct helper
@@ -357,7 +359,8 @@ TEST_F(FCFGTest, EmitsRunnableHarness)
 	EXPECT_TRUE(contains("static uint8_t g_Z80Mem[0x10000];"));					// flat memory
 	EXPECT_TRUE(contains("uint8_t Read8 (Z80CpuState* cpu, uint16_t addr){"));	// hook definitions
 	EXPECT_TRUE(contains("void    Write8(Z80CpuState* cpu, uint16_t addr, uint8_t val){"));
-	EXPECT_TRUE(contains("static void L_9000(Z80CpuState* cpu)"));				// per-block function
+	// 0x9000 is the DJNZ loop-back target, so it's auto-labelled "label_9000".
+	EXPECT_TRUE(contains("static void label_9000(Z80CpuState* cpu)"));			// per-block function
 	EXPECT_TRUE(contains("void z80_call(Z80CpuState* cpu, uint16_t entry)"));	// engine entry
 	EXPECT_TRUE(contains("z80_add8(cpu, Read8(cpu, (cpu->H<<8)|cpu->L))"));		// ADD A,(HL)
 }
@@ -387,6 +390,48 @@ TEST_F(FCFGTest, EmitsCForCall)
 	EXPECT_TRUE(contains("z80_push16(cpu, 0x9003); cpu->PC = 0x9004; return;"));	// CALL: push ret, jump
 	EXPECT_TRUE(contains("cpu->PC = z80_pop16(cpu); return;"));					// RET: pop
 	EXPECT_TRUE(contains("z80_add8(cpu, 0x05);"));								// callee body
-	EXPECT_TRUE(contains("case 0x9004: return L_9004;"));							// callee is a dispatch entry
-	EXPECT_TRUE(contains("static void L_9004(Z80CpuState* cpu)"));
+	// 0x9004 is a CALL target, so the analyser auto-labels it "function_9004" and both the
+	// dispatch entry and the block function take that name (not the address-based "L_9004").
+	EXPECT_TRUE(contains("case 0x9004: return function_9004;"));					// callee is a dispatch entry
+	EXPECT_TRUE(contains("static void function_9004(Z80CpuState* cpu)"));
+}
+
+// A user-supplied routine name (an analyser label) flows through to the emitted C function
+// name - for the entry block, for the callee, and consistently in the dispatcher. Names that
+// aren't valid C identifiers are sanitised.
+TEST_F(FCFGTest, UsesAnalyserLabelNamesForFunctions)
+{
+	const uint8_t code[] = {
+		0xCD, 0x04, 0x95,	// 9500: CALL 0x9504
+		0xC9,				// 9503: RET
+		0xC6, 0x05,			// 9504: ADD A,0x05  (callee)
+		0xC9,				// 9506: RET
+	};
+	WriteAndAnalyse(0x9500, code, sizeof(code));
+
+	FCodeAnalysisState& state = pEmu->GetCodeAnalysis();
+	// Name the entry and the callee. The callee name contains characters that are illegal in
+	// a C identifier ('!' and space) to exercise sanitisation -> "Draw_Sprite_".
+	AddLabel(state, state.AddressRefFromPhysicalAddress(0x9500), "MainLoop", ELabelType::Function);
+	AddLabel(state, state.AddressRefFromPhysicalAddress(0x9504), "Draw Sprite!", ELabelType::Function);
+
+	FCppExporter exporter;
+	std::string out;
+	ASSERT_TRUE(exporter.Init(&out, pEmu));
+	exporter.SetTargetLanguageC(true);
+	exporter.SetOutputToHeader();
+	exporter.AddHeader();
+	ASSERT_TRUE(exporter.ExportProgram(0x9500, 0x9506));
+	exporter.Finish();
+
+	auto contains = [&](const char* s) { return out.find(s) != std::string::npos; };
+
+	EXPECT_TRUE(contains("static void MainLoop(Z80CpuState* cpu)"));		// entry uses its label
+	EXPECT_TRUE(contains("static void Draw_Sprite_(Z80CpuState* cpu)"));	// callee, sanitised
+	EXPECT_TRUE(contains("case 0x9500: return MainLoop;"));				// dispatcher agrees
+	EXPECT_TRUE(contains("case 0x9504: return Draw_Sprite_;"));
+	EXPECT_TRUE(contains("//   0x9500  MainLoop"));						// entry-point comment too
+	// No address-based fallback names for these labelled blocks.
+	EXPECT_FALSE(contains("L_9500"));
+	EXPECT_FALSE(contains("function_9504"));
 }
